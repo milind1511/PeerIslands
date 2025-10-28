@@ -1,0 +1,122 @@
+name: terraform-infra
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'infra/terraform/**'
+      - '.github/workflows/terraform-infra.yml'
+  pull_request:
+    paths:
+      - 'infra/terraform/**'
+      - '.github/workflows/terraform-infra.yml'
+
+env:
+  TF_IN_AUTOMATION: true
+  CHECKOV_OUTPUT_FILE: checkov-report.sarif
+
+jobs:
+  plan:
+    name: Terraform Format, Validate, Plan
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
+      id-token: write
+      security-events: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.6.6
+
+      - name: Azure login
+        uses: azure/login@v2
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS }}
+
+      - name: Render prod tfvars (optional)
+        if: ${{ secrets.PROD_TFVARS_B64 != '' }}
+        run: |
+          echo "${{ secrets.PROD_TFVARS_B64 }}" | base64 --decode > infra/terraform/envs/prod/terraform.auto.tfvars
+        shell: bash
+
+      - name: Terraform fmt
+        run: terraform fmt -check -recursive
+        working-directory: infra/terraform
+
+      - name: Terraform init
+        run: terraform init
+        working-directory: infra/terraform/envs/prod
+
+      - name: Terraform validate
+        run: terraform validate
+        working-directory: infra/terraform/envs/prod
+
+      - name: Install Checkov
+        run: pip install --user checkov
+
+      - name: Run Checkov scan
+        run: |
+          ~/.local/bin/checkov -d infra/terraform --quiet --output-file $CHECKOV_OUTPUT_FILE --output sarif
+
+      - name: Upload Checkov SARIF
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: ${{ env.CHECKOV_OUTPUT_FILE }}
+
+      - name: Terraform plan
+        run: terraform plan -out=tfplan
+        working-directory: infra/terraform/envs/prod
+
+      - name: Upload Terraform plan artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tfplan
+          path: infra/terraform/envs/prod/tfplan
+
+  apply:
+    name: Terraform Apply (main only)
+    runs-on: ubuntu-latest
+    needs: plan
+    if: github.ref == 'refs/heads/main'
+
+    environment:
+      name: production
+
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.6.6
+
+      - name: Azure login
+        uses: azure/login@v2
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS }}
+
+      - name: Download Terraform plan artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: tfplan
+          path: infra/terraform/envs/prod
+
+      - name: Terraform init
+        run: terraform init
+        working-directory: infra/terraform/envs/prod
+
+      - name: Terraform apply
+        run: terraform apply -auto-approve tfplan
+        working-directory: infra/terraform/envs/prod

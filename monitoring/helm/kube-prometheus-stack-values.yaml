@@ -1,0 +1,136 @@
+fullnameOverride: monitoring
+
+prometheus:
+  prometheusSpec:
+    retention: 15d
+    scrapeInterval: 30s
+    evaluationInterval: 30s
+    serviceMonitorSelector: {}
+    serviceMonitorSelectorNilUsesHelmValues: false
+    podMonitorSelector: {}
+    podMonitorSelectorNilUsesHelmValues: false
+    ruleSelector: {}
+    ruleSelectorNilUsesHelmValues: false
+
+alertmanager:
+  enabled: true
+
+kubeStateMetrics:
+  enabled: true
+
+nodeExporter:
+  enabled: true
+
+grafana:
+  enabled: true
+  service:
+    type: ClusterIP
+  imageRenderer:
+    enabled: true
+  adminExistingSecret: grafana-admin
+  adminUserKey: admin-user
+  adminPasswordKey: admin-password
+  grafana.ini:
+    server:
+      domain: grafana.pi-platform.local
+      root_url: "%(protocol)s://%(domain)s/"
+      serve_from_sub_path: false
+    reporting:
+      enabled: true
+  additionalDataSources:
+    - name: Loki
+      type: loki
+      access: proxy
+      url: http://monitoring-loki:3100
+      jsonData:
+        maxLines: 2000
+      editable: true
+  dashboardProviders:
+    dashboardproviders.yaml:
+      apiVersion: 1
+      providers:
+        - name: default
+          orgId: 1
+          folder: ""
+          type: file
+          disableDeletion: false
+          editable: true
+          options:
+            path: /var/lib/grafana/dashboards/default
+  dashboards:
+    default:
+      microservices-observability.json: |
+        {
+          "uid": "microservices",
+          "title": "Microservices Observability",
+          "timezone": "utc",
+          "schemaVersion": 39,
+          "version": 1,
+          "refresh": "1m",
+          "panels": [
+            {
+              "type": "timeseries",
+              "title": "CPU Usage by Pod",
+              "targets": [
+                {
+                  "expr": "sum(rate(container_cpu_usage_seconds_total{namespace=\"pi-platform\", container!=\"\"}[5m])) by (pod)",
+                  "legendFormat": "{{pod}}"
+                }
+              ],
+              "fieldConfig": {
+                "defaults": {
+                  "unit": "cores"
+                },
+                "overrides": []
+              },
+              "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 }
+            },
+            {
+              "type": "timeseries",
+              "title": "Memory Working Set",
+              "targets": [
+                {
+                  "expr": "sum(container_memory_working_set_bytes{namespace=\"pi-platform\", container!=\"\"}) by (pod)",
+                  "legendFormat": "{{pod}}"
+                }
+              ],
+              "fieldConfig": {
+                "defaults": {
+                  "unit": "bytes"
+                },
+                "overrides": []
+              },
+              "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 }
+            },
+            {
+              "type": "stat",
+              "title": "Orders API p95 Latency",
+              "targets": [
+                {
+                  "expr": "histogram_quantile(0.95, sum(rate(http_request_duration_seconds_bucket{namespace=\"pi-platform\", route=\"/api/v1/orders\"}[5m])) by (le))"
+                }
+              ],
+              "fieldConfig": {
+                "defaults": {
+                  "unit": "s"
+                }
+              },
+              "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 }
+            },
+            {
+              "type": "stat",
+              "title": "Order Requests Error Rate",
+              "targets": [
+                {
+                  "expr": "sum(rate(order_requests_total{namespace=\"pi-platform\", result=\"error\"}[5m]))"
+                }
+              ],
+              "fieldConfig": {
+                "defaults": {
+                  "unit": "req/s"
+                }
+              },
+              "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 }
+            }
+          ]
+        }

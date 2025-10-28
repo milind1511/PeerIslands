@@ -1,0 +1,25 @@
+output "id" {
+  description = "AKS cluster resource ID."
+  value       = azurerm_kubernetes_cluster.this.id
+}
+
+output "kube_config" {
+  description = "Admin kube config for bootstrapping cluster access. Sensitive output; rotate after initial setup."
+  value       = azurerm_kubernetes_cluster.this.kube_admin_config_raw
+  sensitive   = true
+}
+
+output "oidc_issuer_url" {
+  description = "OIDC issuer URL for workload identity."
+  value       = azurerm_kubernetes_cluster.this.oidc_issuer_url
+}
+
+output "managed_identity_principal_id" {
+  description = "Managed identity principal ID."
+  value       = azurerm_kubernetes_cluster.this.identity[0].principal_id
+}
+
+output "kubelet_identity_object_id" {
+  description = "Object ID for the kubelet managed identity."
+  value       = azurerm_kubernetes_cluster.this.kubelet_identity[0].object_id
+}

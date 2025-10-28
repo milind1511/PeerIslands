@@ -1,0 +1,134 @@
+name: app-cicd
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'app/**'
+      - 'monitoring/**'
+      - '.github/workflows/app-cicd.yml'
+  pull_request:
+    paths:
+      - 'app/**'
+      - 'monitoring/**'
+      - '.github/workflows/app-cicd.yml'
+
+env:
+  AKS_NAMESPACE: pi-platform
+  GRAFANA_NAMESPACE: monitoring
+  IMAGE_TAG: ${{ github.sha }}
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to Azure
+        if: ${{ secrets.AZURE_CREDENTIALS != '' }}
+        uses: azure/login@v2
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS }}
+
+      - name: Log in to Azure Container Registry
+        if: ${{ secrets.ACR_NAME != '' }}
+        run: az acr login --name ${{ secrets.ACR_NAME }}
+
+      - name: Build catalog service image
+        run: |
+          docker build -t catalog-service:ci-${IMAGE_TAG::7} app/services/catalog
+
+      - name: Build orders service image
+        run: |
+          docker build -t orders-service:ci-${IMAGE_TAG::7} app/services/orders
+
+      - name: Retag and push images to ACR
+        if: github.ref == 'refs/heads/main'
+        run: |
+          set -euo pipefail
+          REGISTRY=${{ secrets.ACR_LOGIN_SERVER }}
+          SHORT_TAG=${IMAGE_TAG::7}
+          docker tag catalog-service:ci-$SHORT_TAG $REGISTRY/catalog-service:$SHORT_TAG
+          docker tag orders-service:ci-$SHORT_TAG $REGISTRY/orders-service:$SHORT_TAG
+          docker tag catalog-service:ci-$SHORT_TAG $REGISTRY/catalog-service:latest
+          docker tag orders-service:ci-$SHORT_TAG $REGISTRY/orders-service:latest
+          docker push $REGISTRY/catalog-service:$SHORT_TAG
+          docker push $REGISTRY/orders-service:$SHORT_TAG
+          docker push $REGISTRY/catalog-service:latest
+          docker push $REGISTRY/orders-service:latest
+
+      - name: Set AKS context
+        if: github.ref == 'refs/heads/main'
+        uses: azure/aks-set-context@v4
+        with:
+          resource-group: ${{ secrets.AKS_RESOURCE_GROUP }}
+          cluster-name: ${{ secrets.AKS_CLUSTER_NAME }}
+
+      - name: Ensure namespaces exist
+        if: github.ref == 'refs/heads/main'
+        run: |
+          kubectl create namespace $AKS_NAMESPACE --dry-run=client -o yaml | kubectl apply -f -
+          kubectl create namespace $GRAFANA_NAMESPACE --dry-run=client -o yaml | kubectl apply -f -
+
+      - name: Configure Grafana admin secret
+        if: github.ref == 'refs/heads/main'
+        run: |
+          kubectl create secret generic grafana-admin \
+            --namespace $GRAFANA_NAMESPACE \
+            --from-literal=admin-user="${{ secrets.GRAFANA_ADMIN_USER }}" \
+            --from-literal=admin-password="${{ secrets.GRAFANA_ADMIN_PASSWORD }}" \
+            --dry-run=client -o yaml | kubectl apply -f -
+
+      - name: Configure Grafana reporting secret
+        if: github.ref == 'refs/heads/main'
+        run: |
+          kubectl create secret generic grafana-reporting \
+            --namespace $GRAFANA_NAMESPACE \
+            --from-literal=grafana_user="${{ secrets.GRAFANA_BASIC_AUTH_USER }}" \
+            --from-literal=grafana_password="${{ secrets.GRAFANA_BASIC_AUTH_PASSWORD }}" \
+            --from-literal=storage_account="${{ secrets.REPORT_STORAGE_ACCOUNT }}" \
+            --from-literal=storage_container="${{ secrets.REPORT_STORAGE_CONTAINER }}" \
+            --from-literal=storage_sas_token="${{ secrets.REPORT_STORAGE_SAS_TOKEN }}" \
+            --dry-run=client -o yaml | kubectl apply -f -
+
+      - name: Deploy microservices baseline manifests
+        if: github.ref == 'refs/heads/main'
+        run: |
+          kubectl apply -k app/k8s/overlays/prod
+
+      - name: Update deployments with current images
+        if: github.ref == 'refs/heads/main'
+        run: |
+          REGISTRY=${{ secrets.ACR_LOGIN_SERVER }}
+          SHORT_TAG=${IMAGE_TAG::7}
+          kubectl set image deployment/catalog-service catalog-service=$REGISTRY/catalog-service:$SHORT_TAG -n $AKS_NAMESPACE
+          kubectl set image deployment/orders-service orders-service=$REGISTRY/orders-service:$SHORT_TAG -n $AKS_NAMESPACE
+          kubectl rollout status deployment/catalog-service -n $AKS_NAMESPACE --timeout=300s
+          kubectl rollout status deployment/orders-service -n $AKS_NAMESPACE --timeout=300s
+
+      - name: Install or upgrade monitoring stack
+        if: github.ref == 'refs/heads/main'
+        run: |
+          helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
+          helm repo update
+          helm upgrade --install monitoring prometheus-community/kube-prometheus-stack \
+            --namespace $GRAFANA_NAMESPACE \
+            --create-namespace \
+            -f monitoring/helm/kube-prometheus-stack-values.yaml
+          kubectl apply -f monitoring/reporting/serviceaccount.yaml
+          kubectl apply -f monitoring/reporting/grafana-report-cronjob.yaml
+
+      - name: Verify application endpoints
+        if: github.ref == 'refs/heads/main'
+        run: |
+          kubectl run smoke-test --namespace $AKS_NAMESPACE --rm -i --image=curlimages/curl:8.8.0 --restart=Never --command -- \
+            sh -c 'curl -s http://catalog-service.pi-platform.svc.cluster.local/api/v1/catalog >/dev/null && curl -s http://orders-service.pi-platform.svc.cluster.local/api/v1/orders >/dev/null'

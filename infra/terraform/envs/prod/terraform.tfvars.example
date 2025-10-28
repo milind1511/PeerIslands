@@ -1,0 +1,94 @@
+prefix     = "piapp"
+environment = "prod"
+location   = "eastus"
+
+tags = {
+  Owner       = "platform-team"
+  CostCenter  = "FIN-001"
+  Compliance  = "SOC2"
+}
+
+address_space = [
+  "10.50.0.0/16"
+]
+
+subnets = {
+  aks = {
+    name             = "aks-system-snet"
+    address_prefixes = ["10.50.0.0/22"]
+  }
+  workloads = {
+    name             = "aks-workload-snet"
+    address_prefixes = ["10.50.4.0/22"]
+  }
+  ingress = {
+    name             = "ingress-snet"
+    address_prefixes = ["10.50.8.0/24"]
+  }
+}
+
+aks_subnet_key = "aks"
+
+system_node_pool = {
+  name            = "sysnp"
+  vm_size         = "Standard_DS3_v2"
+  os_disk_size_gb = 128
+  node_count      = 3
+  max_pods        = 110
+}
+
+user_node_pools = [
+  {
+    name            = "appsnp"
+    vm_size         = "Standard_DS3_v2"
+    os_disk_size_gb = 128
+    node_count      = 4
+    max_pods        = 110
+    subnet_key      = "workloads"
+  }
+]
+
+network_profile = {
+  service_cidr          = "10.51.0.0/16"
+  dns_service_ip        = "10.51.0.10"
+  outbound_type         = "loadBalancer"
+  outbound_ports        = 1024
+  outbound_idle_timeout = 30
+}
+
+api_server_authorized_ip_ranges = [
+  "52.168.10.0/24" # Corporate egress IPs
+]
+
+admin_group_object_ids = [
+  "00000000-0000-0000-0000-000000000000"
+]
+
+platform_admin_group_object_id = "00000000-0000-0000-0000-000000000000"
+
+kubernetes_version = null
+private_cluster_enabled = true
+aks_sku_tier             = "Paid"
+aks_node_resource_group  = null
+
+log_analytics_sku           = "PerGB2018"
+log_analytics_retention_days = 90
+log_analytics_daily_quota    = -1
+
+acr_sku                           = "Premium"
+acr_public_network_access_enabled = true
+acr_network_default_action        = "Deny"
+acr_ip_rules = [
+  {
+    ip_range = "52.168.10.0/24"
+    action   = "Allow"
+  }
+]
+acr_subnet_ids = []
+
+key_vault_sku                               = "standard"
+key_vault_soft_delete_retention_days        = 90
+key_vault_public_network_access_enabled     = true # Set to false after private endpoints are configured
+key_vault_network_default_action            = "Deny"
+key_vault_ip_rules                          = []
+key_vault_subnet_ids                        = []

@@ -1,0 +1,70 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: grafana-daily-report
+  namespace: monitoring
+spec:
+  schedule: "0 1 * * *"
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      template:
+        metadata:
+          labels:
+            app: grafana-daily-report
+        spec:
+          serviceAccountName: grafana-reporter
+          restartPolicy: OnFailure
+          containers:
+            - name: report-generator
+              image: mcr.microsoft.com/azure-cli:2.61.0
+              imagePullPolicy: IfNotPresent
+              env:
+                - name: GRAFANA_URL
+                  value: http://monitoring-grafana.monitoring.svc.cluster.local:80
+                - name: GRAFANA_DASHBOARD_UID
+                  value: microservices
+                - name: GRAFANA_DASHBOARD_SLUG
+                  value: microservices-observability
+                - name: GRAFANA_PANEL_ID
+                  value: "1"
+                - name: TZ
+                  value: UTC
+                - name: GRAFANA_USER
+                  valueFrom:
+                    secretKeyRef:
+                      name: grafana-reporting
+                      key: grafana_user
+                - name: GRAFANA_PASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: grafana-reporting
+                      key: grafana_password
+                - name: STORAGE_ACCOUNT
+                  valueFrom:
+                    secretKeyRef:
+                      name: grafana-reporting
+                      key: storage_account
+                - name: STORAGE_CONTAINER
+                  valueFrom:
+                    secretKeyRef:
+                      name: grafana-reporting
+                      key: storage_container
+                - name: STORAGE_SAS_TOKEN
+                  valueFrom:
+                    secretKeyRef:
+                      name: grafana-reporting
+                      key: storage_sas_token
+              command:
+                - /bin/sh
+                - -c
+                - |
+                  set -euo pipefail
+                  timestamp=$(date -u +%Y%m%dT%H%M%SZ)
+                  image_path="/tmp/grafana-daily-${timestamp}.png"
+                  curl -sSL -u "$GRAFANA_USER:$GRAFANA_PASSWORD" \
+                    "$GRAFANA_URL/render/d-solo/$GRAFANA_DASHBOARD_UID/$GRAFANA_DASHBOARD_SLUG?panelId=$GRAFANA_PANEL_ID&width=1600&height=900&tz=UTC" \
+                    --output "$image_path"
+                  azcopy copy "$image_path" "https://$STORAGE_ACCOUNT.blob.core.windows.net/$STORAGE_CONTAINER/service-report-$timestamp.png$STORAGE_SAS_TOKEN" \
+                    --overwrite=true
