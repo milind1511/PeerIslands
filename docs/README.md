@@ -51,6 +51,74 @@ This guide walks through provisioning the infrastructure, understanding the CI/C
 
 Security-focused defaults include private control plane, restricted NSGs, Azure Policy enforcement on the cluster, diagnostics on critical services, and secrets managed through Key Vault.
 
+### End-to-end provisioning runbook
+
+Follow these steps the first time you stand up the environment:
+
+#### Step 1: Prepare remote state
+
+- Create a control resource group: `az group create -n <state-rg> -l <location>`.
+- Create the storage account and container:
+
+  ```powershell
+  az storage account create -n <stateaccount> -g <state-rg> -l <location> --sku Standard_LRS --kind StorageV2
+  az storage container create -n tfstate --account-name <stateaccount> --auth-mode login
+  ```
+
+- Update `infra/terraform/envs/prod/backend.tf` with the resource group, account, and container names.
+
+#### Step 2: Create the Terraform identity (optional when using Azure login)
+
+```powershell
+az ad sp create-for-rbac \
+  --name http://pi-terraform \
+  --role Contributor \
+  --scopes /subscriptions/<subscriptionId>/resourceGroups/<target-rg>
+
+az role assignment create \
+  --assignee <appId> \
+  --role "Storage Blob Data Contributor" \
+  --scope /subscriptions/<subscriptionId>/resourceGroups/<state-rg>/providers/Microsoft.Storage/storageAccounts/<stateaccount>
+```
+
+Capture the `appId`, `password`, and `tenant`. Export them as `ARM_*` variables before running Terraform (see bootstrap steps).
+
+#### Step 3: Populate configuration values
+
+- Copy the example tfvars file and provide:
+  - Address space and subnet CIDRs
+  - Azure AD group/object IDs for AKS admin and developer access
+  - SKUs for AKS node pools, Key Vault, and Log Analytics
+  - Optional IP ranges for API server authorized networks
+- Store secrets such as GitOps PATs or SP credentials in Azure Key Vault; reference the vault in your tfvars instead of embedding sensitive values plaintext.
+
+#### Step 4: Execute Terraform locally or via the `terraform-infra` workflow
+
+- Run `terraform plan` locally for the first deployment.
+- After the initial apply, switch to the GitHub Action to enforce policy and approvals. Provide the base64-encoded tfvars (`PROD_TFVARS_B64`) if you want CI to render the same configuration.
+
+#### Step 5: Seed application and monitoring secrets
+
+- Create the GitHub secrets listed in the application workflow section.
+- Generate strong credentials for Grafana; the workflow will render them into Kubernetes secrets during deploys.
+
+#### Step 6: Trigger pipeline-backed deployment
+
+- Merge your Terraform changes to `main`; the action applies infrastructure changes subject to required approvals.
+- Push application changes to `main`; the `app-cicd` workflow builds, pushes, and deploys the microservices plus monitoring stack.
+
+#### Step 7: Verify the environment
+
+- Confirm AKS connectivity: `az aks get-credentials` and `kubectl get nodes -o wide`.
+- Check workloads: `kubectl get pods -n pi-platform` and ensure pods reach `Running`.
+- Validate monitoring: port-forward Grafana and open the Microservices Observability dashboard.
+- Inspect the `grafana-daily-report` CronJob logs after the first scheduled run to confirm report uploads.
+
+#### Step 8: Document and hand off
+
+- Capture tenant-specific IDs in a secure runbook.
+- Store Terraform state access credentials and Grafana admin credentials in Key Vault for future operators.
+
 ## 2. GitHub Actions automation
 
 ### Terraform workflow (`terraform-infra.yml`)
